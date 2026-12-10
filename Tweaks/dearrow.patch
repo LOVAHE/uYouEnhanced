@@ -9,6 +9,19 @@ index 0000000..288e1bc
 +void      DeArrowDiagnosticsCount(NSString *key);
 +void      DeArrowDiagnosticsNote(NSString *bucket, NSString *value);
 +NSString *DeArrowDiagnosticsReport(void);
+diff --git a/headers/SubmitViewController.h b/headers/SubmitViewController.h
+new file mode 100644
+index 0000000..db5a718
+--- /dev/null
++++ b/headers/SubmitViewController.h
+@@ -0,0 +1,7 @@
++#import <UIKit/UIKit.h>
++
++@interface DeArrowSubmitViewController : UITableViewController
++- (instancetype)initWithPlayer:(id)player;
++@end
++
++void DeArrowPresentSubmitSheet(UIResponder *source);
 diff --git a/sources/BrandingClient.m b/sources/BrandingClient.m
 index de4e321..ea443dc 100644
 --- a/sources/BrandingClient.m
@@ -180,6 +193,670 @@ index f472885..92f6aad 100644
      else if (indexPath.section == DeArrowSettingsSectionCache)
      {
          [[DeArrowPreferences sharedPreferences] clearCache];
+diff --git a/sources/Submit.x b/sources/Submit.x
+new file mode 100644
+index 0000000..e316467
+--- /dev/null
++++ b/sources/Submit.x
+@@ -0,0 +1,73 @@
++#import <UIKit/UIKit.h>
++#import <dlfcn.h>
++#import <objc/message.h>
++
++#import "SubmitViewController.h"
++
++#define SubmitTweakKey @"Submissions"
++
++@interface YTMainAppControlsOverlayView : UIView
++@end
++
++@interface YTInlinePlayerBarContainerView : UIView
++@end
++
++static UIImage *SubmitButtonImage(void)
++{
++    UIImageSymbolConfiguration *configuration =
++        [UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightMedium];
++    return [[UIImage systemImageNamed:@"square.and.pencil" withConfiguration:configuration]
++        imageWithTintColor:UIColor.whiteColor
++             renderingMode:UIImageRenderingModeAlwaysOriginal];
++}
++
++%hook YTMainAppControlsOverlayView
++
++- (UIImage *)buttonImage:(NSString *)tweakId
++{
++    return [tweakId isEqualToString:SubmitTweakKey] ? SubmitButtonImage() : %orig;
++}
++
++%new(v@:@)
++- (void)didPressDeArrowSubmit:(id)arg
++{
++    DeArrowPresentSubmitSheet(self);
++}
++
++%end
++
++%hook YTInlinePlayerBarContainerView
++
++- (UIImage *)buttonImage:(NSString *)tweakId
++{
++    return [tweakId isEqualToString:SubmitTweakKey] ? SubmitButtonImage() : %orig;
++}
++
++%new(v@:@)
++- (void)didPressDeArrowSubmit:(id)arg
++{
++    DeArrowPresentSubmitSheet(self);
++}
++
++%end
++
++%ctor
++{
++    NSString *overlay = [[[NSBundle mainBundle] bundlePath]
++        stringByAppendingPathComponent:@"Frameworks/YTVideoOverlay.dylib"];
++    dlopen(overlay.UTF8String, RTLD_LAZY);
++    dlopen("/var/jb/Library/MobileSubstrate/DynamicLibraries/YTVideoOverlay.dylib", RTLD_LAZY);
++    Class manager = NSClassFromString(@"YTSettingsSectionItemManager");
++    SEL   registerSelector = NSSelectorFromString(@"registerTweak:metadata:");
++    Class overlayView      = NSClassFromString(@"YTMainAppControlsOverlayView");
++    if (!manager || ![manager respondsToSelector:registerSelector] || !overlayView ||
++        ![overlayView instancesRespondToSelector:NSSelectorFromString(@"buttonImage:")])
++        return;
++    [[NSUserDefaults standardUserDefaults] registerDefaults:@{
++        [NSString stringWithFormat:@"YTVideoOverlay-%@-Enabled", SubmitTweakKey] : @YES
++    }];
++    ((void (*)(id, SEL, NSString *, NSDictionary *)) objc_msgSend)(
++        manager, registerSelector, SubmitTweakKey,
++        @{@"accessibilityLabel" : @"Submit", @"selector" : @"didPressDeArrowSubmit:"});
++    %init;
++}
+diff --git a/sources/SubmitViewController.m b/sources/SubmitViewController.m
+new file mode 100644
+index 0000000..53aef17
+--- /dev/null
++++ b/sources/SubmitViewController.m
+@@ -0,0 +1,579 @@
++#import "SubmitViewController.h"
++
++#import <objc/message.h>
++
++
++static NSString *const SubmitUserIDKey = @"submissionUserID";
++
++typedef NS_ENUM(NSInteger, SubmitSection) {
++    SubmitSectionSegment,
++    SubmitSectionBranding,
++    SubmitSectionAccount
++};
++
++typedef NS_ENUM(NSInteger, SubmitThumbnailChoice) {
++    SubmitThumbnailNone,
++    SubmitThumbnailFrame,
++    SubmitThumbnailOriginal
++};
++
++static NSUserDefaults *SubmitDefaults(void)
++{
++    return [[NSUserDefaults alloc] initWithSuiteName:@"dev.adrian.dearrow"]
++               ?: [NSUserDefaults standardUserDefaults];
++}
++
++static NSString *GeneratedUserID(void)
++{
++    static NSString *const alphabet =
++        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
++    uint8_t bytes[36];
++    arc4random_buf(bytes, sizeof(bytes));
++    NSMutableString *value = [NSMutableString stringWithCapacity:sizeof(bytes)];
++    for (size_t index = 0; index < sizeof(bytes); index++)
++        [value appendFormat:@"%C", [alphabet characterAtIndex:bytes[index] % alphabet.length]];
++    return value;
++}
++
++static NSString *SubmitUserID(void)
++{
++    NSString *value = [SubmitDefaults() stringForKey:SubmitUserIDKey];
++    if (value.length >= 30)
++        return value;
++    value = GeneratedUserID();
++    [SubmitDefaults() setObject:value forKey:SubmitUserIDKey];
++    return value;
++}
++
++static NSString *FormattedTime(double seconds)
++{
++    if (seconds < 0)
++        return @"—";
++    NSInteger whole   = (NSInteger) floor(seconds);
++    NSInteger hours   = whole / 3600;
++    NSInteger minutes = (whole % 3600) / 60;
++    double    rest    = seconds - (double) (hours * 3600 + minutes * 60);
++    if (hours > 0)
++        return [NSString stringWithFormat:@"%ld:%02ld:%04.1f", (long) hours, (long) minutes, rest];
++    return [NSString stringWithFormat:@"%ld:%04.1f", (long) minutes, rest];
++}
++
++static NSArray<NSArray<NSString *> *> *SegmentCategories(void)
++{
++    return @[
++        @[ @"sponsor", @"Sponsor" ], @[ @"selfpromo", @"Unpaid/Self Promotion" ],
++        @[ @"interaction", @"Interaction Reminder" ], @[ @"intro", @"Intermission/Intro" ],
++        @[ @"outro", @"Endcards/Credits" ], @[ @"preview", @"Preview/Recap" ],
++        @[ @"filler", @"Filler Tangent" ], @[ @"music_offtopic", @"Non-Music Section" ]
++    ];
++}
++
++@interface DeArrowSubmitViewController () <UITextFieldDelegate>
++@property (nonatomic, weak) id                    player;
++@property (nonatomic, copy) NSString             *videoID;
++@property (nonatomic) double                      duration;
++@property (nonatomic) double                      startTime;
++@property (nonatomic) double                      endTime;
++@property (nonatomic) NSInteger                   categoryIndex;
++@property (nonatomic) SubmitThumbnailChoice       thumbnailChoice;
++@property (nonatomic) double                      thumbnailTime;
++@property (nonatomic, strong) UITextField        *titleField;
++@property (nonatomic) BOOL                        submitting;
++@end
++
++@implementation DeArrowSubmitViewController
++
++- (instancetype)initWithPlayer:(id)player
++{
++    self = [super initWithStyle:UITableViewStyleInsetGrouped];
++    if (self)
++    {
++        _player          = player;
++        _videoID         = [self playerString:@"currentVideoID"];
++        _duration        = [self playerTime:@"currentVideoTotalMediaTime"];
++        _startTime       = -1;
++        _endTime         = -1;
++        _thumbnailChoice = SubmitThumbnailNone;
++        _thumbnailTime   = -1;
++    }
++    return self;
++}
++
++- (NSString *)playerString:(NSString *)name
++{
++    SEL selector = NSSelectorFromString(name);
++    id  player   = self.player;
++    if (![player respondsToSelector:selector])
++        return nil;
++    id value = ((id (*)(id, SEL)) objc_msgSend)(player, selector);
++    return [value isKindOfClass:[NSString class]] ? value : nil;
++}
++
++- (double)playerTime:(NSString *)name
++{
++    SEL selector = NSSelectorFromString(name);
++    id  player   = self.player;
++    if (![player respondsToSelector:selector])
++        return -1;
++    return ((CGFloat (*)(id, SEL)) objc_msgSend)(player, selector);
++}
++
++- (double)currentTime
++{
++    double value = [self playerTime:@"currentVideoMediaTime"];
++    return value >= 0 ? round(value * 1000.0) / 1000.0 : -1;
++}
++
++- (void)viewDidLoad
++{
++    [super viewDidLoad];
++    self.title = @"Submit";
++    self.navigationItem.rightBarButtonItem =
++        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose
++                                                      target:self
++                                                      action:@selector(closeTapped)];
++    self.titleField                        = [UITextField new];
++    self.titleField.placeholder            = @"New title";
++    self.titleField.font                   = [UIFont systemFontOfSize:17];
++    self.titleField.clearButtonMode        = UITextFieldViewModeWhileEditing;
++    self.titleField.returnKeyType          = UIReturnKeyDone;
++    self.titleField.autocapitalizationType = UITextAutocapitalizationTypeSentences;
++    self.titleField.delegate               = self;
++    [self.titleField addTarget:self
++                        action:@selector(titleChanged)
++              forControlEvents:UIControlEventEditingChanged];
++    [self loadOriginalTitle];
++}
++
++- (void)loadOriginalTitle
++{
++    if (!self.videoID.length)
++        return;
++    NSURLComponents *components =
++        [NSURLComponents componentsWithString:@"https://www.youtube.com/oembed"];
++    components.queryItems = @[
++        [NSURLQueryItem
++            queryItemWithName:@"url"
++                        value:[@"https://www.youtube.com/watch?v=" stringByAppendingString:self.videoID]],
++        [NSURLQueryItem queryItemWithName:@"format" value:@"json"]
++    ];
++    __weak typeof(self) weakSelf = self;
++    [[[NSURLSession sharedSession]
++          dataTaskWithURL:components.URL
++        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
++            id root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
++            NSString *title = [root isKindOfClass:[NSDictionary class]] ? root[@"title"] : nil;
++            if (![title isKindOfClass:[NSString class]] || !title.length)
++                return;
++            dispatch_async(dispatch_get_main_queue(), ^{
++                typeof(self) strongSelf = weakSelf;
++                if (strongSelf && !strongSelf.titleField.text.length)
++                {
++                    strongSelf.titleField.text = title;
++                    [strongSelf titleChanged];
++                }
++            });
++        }] resume];
++}
++
++- (void)closeTapped
++{
++    [self dismissViewControllerAnimated:YES completion:nil];
++}
++
++- (void)titleChanged
++{
++    [self reloadRow:2 section:SubmitSectionBranding];
++}
++
++- (BOOL)textFieldShouldReturn:(UITextField *)textField
++{
++    [textField resignFirstResponder];
++    return YES;
++}
++
++- (void)reloadRow:(NSInteger)row section:(NSInteger)section
++{
++    NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:section];
++    if ([self.tableView cellForRowAtIndexPath:path])
++        [self.tableView reloadRowsAtIndexPaths:@[ path ]
++                              withRowAnimation:UITableViewRowAnimationNone];
++}
++
++- (BOOL)segmentReady
++{
++    return self.videoID.length && self.startTime >= 0 && self.endTime > self.startTime;
++}
++
++- (NSString *)submittedTitle
++{
++    return [self.titleField.text
++        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
++}
++
++- (BOOL)brandingReady
++{
++    return self.videoID.length &&
++           ([self submittedTitle].length || self.thumbnailChoice != SubmitThumbnailNone);
++}
++
++- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView
++{
++    return 3;
++}
++
++- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
++{
++    if (section == SubmitSectionSegment)
++        return 4;
++    if (section == SubmitSectionBranding)
++        return 3;
++    return 1;
++}
++
++- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
++{
++    if (section == SubmitSectionSegment)
++        return @"SponsorBlock";
++    if (section == SubmitSectionBranding)
++        return @"DeArrow";
++    return @"Account";
++}
++
++- (UIButton *)nowButtonWithTag:(NSInteger)tag
++{
++    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
++    [button setTitle:@"Now" forState:UIControlStateNormal];
++    button.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
++    button.tag             = tag;
++    [button sizeToFit];
++    [button addTarget:self action:@selector(nowTapped:) forControlEvents:UIControlEventTouchUpInside];
++    return button;
++}
++
++- (void)nowTapped:(UIButton *)sender
++{
++    double time = [self currentTime];
++    if (sender.tag == 0)
++        self.startTime = time;
++    else
++        self.endTime = time;
++    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:SubmitSectionSegment]
++                  withRowAnimation:UITableViewRowAnimationNone];
++}
++
++- (UITableViewCell *)tableView:(UITableView *)tableView
++         cellForRowAtIndexPath:(NSIndexPath *)indexPath
++{
++    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
++                                                   reuseIdentifier:nil];
++    cell.textLabel.font       = [UIFont systemFontOfSize:17];
++    cell.detailTextLabel.font = [UIFont monospacedDigitSystemFontOfSize:17
++                                                                 weight:UIFontWeightRegular];
++    if (indexPath.section == SubmitSectionSegment)
++    {
++        if (indexPath.row < 2)
++        {
++            cell.textLabel.text       = indexPath.row == 0 ? @"Start" : @"End";
++            cell.detailTextLabel.text = FormattedTime(indexPath.row == 0 ? self.startTime
++                                                                         : self.endTime);
++            cell.accessoryView        = [self nowButtonWithTag:indexPath.row];
++            cell.selectionStyle       = UITableViewCellSelectionStyleNone;
++        }
++        else if (indexPath.row == 2)
++        {
++            cell.textLabel.text       = @"Category";
++            cell.detailTextLabel.text = SegmentCategories()[self.categoryIndex][1];
++            cell.accessoryType        = UITableViewCellAccessoryDisclosureIndicator;
++        }
++        else
++            [self configureAction:cell title:@"Submit Segment" enabled:[self segmentReady]];
++    }
++    else if (indexPath.section == SubmitSectionBranding)
++    {
++        if (indexPath.row == 0)
++        {
++            cell.selectionStyle = UITableViewCellSelectionStyleNone;
++            [self.titleField removeFromSuperview];
++            self.titleField.translatesAutoresizingMaskIntoConstraints = NO;
++            [cell.contentView addSubview:self.titleField];
++            UILayoutGuide *margins = cell.contentView.layoutMarginsGuide;
++            [NSLayoutConstraint activateConstraints:@[
++                [self.titleField.leadingAnchor constraintEqualToAnchor:margins.leadingAnchor],
++                [self.titleField.trailingAnchor constraintEqualToAnchor:margins.trailingAnchor],
++                [self.titleField.topAnchor constraintEqualToAnchor:margins.topAnchor],
++                [self.titleField.bottomAnchor constraintEqualToAnchor:margins.bottomAnchor],
++                [self.titleField.heightAnchor constraintGreaterThanOrEqualToConstant:28]
++            ]];
++        }
++        else if (indexPath.row == 1)
++        {
++            cell.textLabel.text = @"Thumbnail";
++            if (self.thumbnailChoice == SubmitThumbnailFrame)
++                cell.detailTextLabel.text =
++                    [NSString stringWithFormat:@"Frame %@", FormattedTime(self.thumbnailTime)];
++            else if (self.thumbnailChoice == SubmitThumbnailOriginal)
++                cell.detailTextLabel.text = @"Original";
++            else
++                cell.detailTextLabel.text = @"None";
++            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
++        }
++        else
++            [self configureAction:cell title:@"Submit to DeArrow" enabled:[self brandingReady]];
++    }
++    else
++    {
++        NSString *userID          = SubmitUserID();
++        cell.textLabel.text       = @"User ID";
++        cell.detailTextLabel.text = [@"••••" stringByAppendingString:[userID substringFromIndex:userID.length - 4]];
++        cell.accessoryType        = UITableViewCellAccessoryDisclosureIndicator;
++    }
++    return cell;
++}
++
++- (void)configureAction:(UITableViewCell *)cell title:(NSString *)title enabled:(BOOL)enabled
++{
++    cell.textLabel.text      = title;
++    cell.textLabel.textColor = enabled && !self.submitting ? cell.tintColor
++                                                           : UIColor.tertiaryLabelColor;
++    cell.textLabel.font      = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
++    cell.selectionStyle      = enabled && !self.submitting ? UITableViewCellSelectionStyleDefault
++                                                           : UITableViewCellSelectionStyleNone;
++}
++
++- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
++{
++    [tableView deselectRowAtIndexPath:indexPath animated:YES];
++    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
++    if (indexPath.section == SubmitSectionSegment && indexPath.row == 2)
++        [self chooseCategoryFrom:cell];
++    else if (indexPath.section == SubmitSectionSegment && indexPath.row == 3 &&
++             [self segmentReady] && !self.submitting)
++        [self submitSegment];
++    else if (indexPath.section == SubmitSectionBranding && indexPath.row == 1)
++        [self chooseThumbnailFrom:cell];
++    else if (indexPath.section == SubmitSectionBranding && indexPath.row == 2 &&
++             [self brandingReady] && !self.submitting)
++        [self submitBranding];
++    else if (indexPath.section == SubmitSectionAccount)
++        [self manageUserIDFrom:cell];
++}
++
++- (void)presentSheet:(UIAlertController *)sheet from:(UIView *)view
++{
++    sheet.popoverPresentationController.sourceView = view;
++    sheet.popoverPresentationController.sourceRect = view.bounds;
++    [self presentViewController:sheet animated:YES completion:nil];
++}
++
++- (void)chooseCategoryFrom:(UIView *)view
++{
++    UIAlertController *sheet =
++        [UIAlertController alertControllerWithTitle:nil
++                                            message:nil
++                                     preferredStyle:UIAlertControllerStyleActionSheet];
++    NSArray *categories = SegmentCategories();
++    for (NSUInteger index = 0; index < categories.count; index++)
++    {
++        [sheet addAction:[UIAlertAction actionWithTitle:categories[index][1]
++                                                  style:UIAlertActionStyleDefault
++                                                handler:^(UIAlertAction *action) {
++                                                    self.categoryIndex = (NSInteger) index;
++                                                    [self reloadRow:2 section:SubmitSectionSegment];
++                                                }]];
++    }
++    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
++    [self presentSheet:sheet from:view];
++}
++
++- (void)chooseThumbnailFrom:(UIView *)view
++{
++    UIAlertController *sheet =
++        [UIAlertController alertControllerWithTitle:nil
++                                            message:nil
++                                     preferredStyle:UIAlertControllerStyleActionSheet];
++    double time = [self currentTime];
++    [sheet addAction:[UIAlertAction
++                         actionWithTitle:[NSString stringWithFormat:@"Current Frame (%@)", FormattedTime(time)]
++                                   style:UIAlertActionStyleDefault
++                                 handler:^(UIAlertAction *action) {
++                                     self.thumbnailChoice = SubmitThumbnailFrame;
++                                     self.thumbnailTime   = time;
++                                     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:SubmitSectionBranding]
++                                                   withRowAnimation:UITableViewRowAnimationNone];
++                                 }]];
++    [sheet addAction:[UIAlertAction actionWithTitle:@"Original"
++                                              style:UIAlertActionStyleDefault
++                                            handler:^(UIAlertAction *action) {
++                                                self.thumbnailChoice = SubmitThumbnailOriginal;
++                                                [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:SubmitSectionBranding]
++                                                              withRowAnimation:UITableViewRowAnimationNone];
++                                            }]];
++    [sheet addAction:[UIAlertAction actionWithTitle:@"None"
++                                              style:UIAlertActionStyleDefault
++                                            handler:^(UIAlertAction *action) {
++                                                self.thumbnailChoice = SubmitThumbnailNone;
++                                                [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:SubmitSectionBranding]
++                                                              withRowAnimation:UITableViewRowAnimationNone];
++                                            }]];
++    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
++    [self presentSheet:sheet from:view];
++}
++
++- (void)manageUserIDFrom:(UIView *)view
++{
++    UIAlertController *sheet =
++        [UIAlertController alertControllerWithTitle:nil
++                                            message:nil
++                                     preferredStyle:UIAlertControllerStyleActionSheet];
++    [sheet addAction:[UIAlertAction actionWithTitle:@"Copy"
++                                              style:UIAlertActionStyleDefault
++                                            handler:^(UIAlertAction *action) {
++                                                [UIPasteboard generalPasteboard].string = SubmitUserID();
++                                            }]];
++    [sheet addAction:[UIAlertAction actionWithTitle:@"Paste"
++                                              style:UIAlertActionStyleDefault
++                                            handler:^(UIAlertAction *action) {
++                                                NSString *value = [[UIPasteboard generalPasteboard].string
++                                                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
++                                                if (value.length < 30 ||
++                                                    [value rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound)
++                                                {
++                                                    [self showMessage:@"Invalid User ID" detail:nil];
++                                                    return;
++                                                }
++                                                [SubmitDefaults() setObject:value forKey:SubmitUserIDKey];
++                                                [self reloadRow:0 section:SubmitSectionAccount];
++                                            }]];
++    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
++    [self presentSheet:sheet from:view];
++}
++
++- (void)showMessage:(NSString *)title detail:(NSString *)detail
++{
++    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
++                                                                   message:detail
++                                                            preferredStyle:UIAlertControllerStyleAlert];
++    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
++    [self presentViewController:alert animated:YES completion:nil];
++}
++
++- (NSString *)userAgent
++{
++    return [@"DeArrow-iOS/" stringByAppendingString:PACKAGE_VERSION];
++}
++
++- (void)setBusy:(BOOL)busy
++{
++    self.submitting = busy;
++    [self.tableView reloadData];
++}
++
++- (void)post:(NSString *)path body:(NSDictionary *)body success:(NSString *)successTitle
++{
++    NSMutableURLRequest *request = [NSMutableURLRequest
++        requestWithURL:[NSURL URLWithString:[@"https://sponsor.ajay.app" stringByAppendingString:path]]];
++    request.HTTPMethod = @"POST";
++    request.timeoutInterval = 20;
++    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
++    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
++    [self setBusy:YES];
++    __weak typeof(self) weakSelf = self;
++    [[[NSURLSession sharedSession]
++        dataTaskWithRequest:request
++          completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
++              NSInteger status = [(NSHTTPURLResponse *) response statusCode];
++              NSString *text   = data.length ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
++              dispatch_async(dispatch_get_main_queue(), ^{
++                  typeof(self) strongSelf = weakSelf;
++                  if (!strongSelf)
++                      return;
++                  [strongSelf setBusy:NO];
++                  if (error)
++                      [strongSelf showMessage:@"Couldn’t Submit" detail:error.localizedDescription];
++                  else if (status == 200)
++                      [strongSelf showMessage:successTitle detail:nil];
++                  else
++                  {
++                      NSString *detail = text.length > 300 ? [text substringToIndex:300] : text;
++                      [strongSelf showMessage:@"Couldn’t Submit"
++                                       detail:[NSString stringWithFormat:@"HTTP %ld%@%@", (long) status,
++                                                                         detail.length ? @"\n" : @"", detail ?: @""]];
++                  }
++              });
++          }] resume];
++}
++
++- (void)submitSegment
++{
++    NSMutableDictionary *body = [@{
++        @"videoID" : self.videoID,
++        @"userID" : SubmitUserID(),
++        @"userAgent" : [self userAgent],
++        @"segments" : @[ @{
++            @"segment" : @[ @(self.startTime), @(self.endTime) ],
++            @"category" : SegmentCategories()[self.categoryIndex][0],
++            @"actionType" : @"skip"
++        } ]
++    } mutableCopy];
++    if (self.duration > 0)
++        body[@"videoDuration"] = @(self.duration);
++    [self post:@"/api/skipSegments" body:body success:@"Segment Submitted"];
++}
++
++- (void)submitBranding
++{
++    NSMutableDictionary *body = [@{
++        @"videoID" : self.videoID,
++        @"userID" : SubmitUserID(),
++        @"userAgent" : [self userAgent],
++        @"downvote" : @NO
++    } mutableCopy];
++    NSString *title = [self submittedTitle];
++    if (title.length)
++        body[@"title"] = @{ @"title" : title, @"original" : @NO };
++    if (self.thumbnailChoice == SubmitThumbnailFrame && self.thumbnailTime >= 0)
++        body[@"thumbnail"] = @{ @"timestamp" : @(self.thumbnailTime), @"original" : @NO };
++    else if (self.thumbnailChoice == SubmitThumbnailOriginal)
++        body[@"thumbnail"] = @{ @"original" : @YES };
++    if (self.duration > 0)
++        body[@"videoDuration"] = @(self.duration);
++    [self post:@"/api/branding" body:body success:@"Submitted to DeArrow"];
++}
++
++@end
++
++void DeArrowPresentSubmitSheet(UIResponder *source)
++{
++    Class playerClass = NSClassFromString(@"YTPlayerViewController");
++    id    player      = nil;
++    for (UIResponder *current = source; current; current = current.nextResponder)
++    {
++        if (playerClass && [current isKindOfClass:playerClass])
++        {
++            player = current;
++            break;
++        }
++    }
++    if (!player)
++        return;
++    DeArrowSubmitViewController *controller = [[DeArrowSubmitViewController alloc] initWithPlayer:player];
++    if (!controller.videoID.length)
++        return;
++    UINavigationController *navigation =
++        [[UINavigationController alloc] initWithRootViewController:controller];
++    UISheetPresentationController *sheet = navigation.sheetPresentationController;
++    if (sheet)
++    {
++        sheet.detents = @[
++            [UISheetPresentationControllerDetent mediumDetent],
++            [UISheetPresentationControllerDetent largeDetent]
++        ];
++        sheet.largestUndimmedDetentIdentifier = UISheetPresentationControllerDetentIdentifierMedium;
++        sheet.prefersGrabberVisible            = YES;
++    }
++    UIViewController *presenter = (UIViewController *) player;
++    while (presenter.presentedViewController)
++        presenter = presenter.presentedViewController;
++    [presenter presentViewController:navigation animated:YES completion:nil];
++}
 diff --git a/sources/ThumbnailIntegration.m b/sources/ThumbnailIntegration.m
 index 0be9f8f..f816aba 100644
 --- a/sources/ThumbnailIntegration.m

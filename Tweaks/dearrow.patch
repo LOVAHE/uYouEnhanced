@@ -51,7 +51,7 @@ index de4e321..ea443dc 100644
              resultError = BrandingError(statusCode, @"Thumbnail request failed");
 diff --git a/sources/Diagnostics.m b/sources/Diagnostics.m
 new file mode 100644
-index 0000000..ff44f3a
+index 0000000..a2ee946
 --- /dev/null
 +++ b/sources/Diagnostics.m
 @@ -0,0 +1,73 @@
@@ -92,7 +92,7 @@ index 0000000..ff44f3a
 +        return;
 +    @synchronized(DiagnosticsCounters())
 +    {
-+        NSMutableDictionary *values = DiagnosticsNotes()[bucket];
++        NSMutableDictionary<NSString *, NSNumber *> *values = DiagnosticsNotes()[bucket];
 +        if (!values)
 +        {
 +            values                     = [NSMutableDictionary dictionary];

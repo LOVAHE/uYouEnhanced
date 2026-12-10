@@ -128,10 +128,10 @@ jobs:
       - name: Inject DeArrow
         id: inject
         env:
-          ASSET: ${{ matrix.asset }}
+          VERSION: ${{ matrix.version }}
         run: |
           set -euo pipefail
-          package="${ASSET%.ipa}-DeArrow-thumbfix.ipa"
+          package="YouTube-${VERSION}-DeArrow-${GITHUB_RUN_NUMBER}.ipa"
           cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$package" -uwef \
             dearrow/dearrow.deb \
             -n "$APP_NAME" -b "$BUNDLE_ID"

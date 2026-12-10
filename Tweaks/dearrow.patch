@@ -181,7 +181,7 @@ index f472885..92f6aad 100644
      {
          [[DeArrowPreferences sharedPreferences] clearCache];
 diff --git a/sources/ThumbnailIntegration.m b/sources/ThumbnailIntegration.m
-index 0be9f8f..2c21c65 100644
+index 0be9f8f..f816aba 100644
 --- a/sources/ThumbnailIntegration.m
 +++ b/sources/ThumbnailIntegration.m
 @@ -1,8 +1,10 @@
@@ -252,7 +252,7 @@ index 0be9f8f..2c21c65 100644
                                                 }];
                         }];
      if (animated)
-@@ -205,6 +219,148 @@ static BOOL InstallImageSetter(Class targetClass)
+@@ -205,6 +219,211 @@ static BOOL InstallImageSetter(Class targetClass)
      });
  }
  
@@ -309,6 +309,67 @@ index 0be9f8f..2c21c65 100644
 +                                      parts.count > 1 ? parts[1] : @""];
 +}
 +
++static void ResolveOriginalTitle(NSString *videoID)
++{
++    static NSMutableSet<NSString *> *requested;
++    static dispatch_once_t           onceToken;
++    dispatch_once(&onceToken, ^{ requested = [NSMutableSet set]; });
++    @synchronized(requested)
++    {
++        if ([requested containsObject:videoID])
++            return;
++        if (requested.count >= 4096)
++            [requested removeAllObjects];
++        [requested addObject:videoID];
++    }
++    [[BrandingClient sharedClient]
++        requestBrandingForVideoID:videoID
++                       completion:^(BrandingRecord *record, NSError *error) {
++                           if (!record.title.length)
++                               return;
++                           DeArrowDiagnosticsCount(@"title.lookupRequested");
++                           NSURLComponents *components = [NSURLComponents
++                               componentsWithString:@"https://www.youtube.com/oembed"];
++                           components.queryItems = @[
++                               [NSURLQueryItem
++                                   queryItemWithName:@"url"
++                                               value:[@"https://www.youtube.com/watch?v="
++                                                         stringByAppendingString:videoID]],
++                               [NSURLQueryItem queryItemWithName:@"format" value:@"json"]
++                           ];
++                           NSURLSessionDataTask *task = [[NSURLSession sharedSession]
++                                 dataTaskWithURL:components.URL
++                               completionHandler:^(NSData *data, NSURLResponse *response,
++                                                   NSError *taskError) {
++                                   NSInteger status = [(NSHTTPURLResponse *) response statusCode];
++                                   DeArrowDiagnosticsNote(
++                                       @"title lookup responses",
++                                       taskError ? @"network error"
++                                                 : [NSString stringWithFormat:@"HTTP %ld",
++                                                                              (long) status]);
++                                   if (taskError || status != 200 || !data.length)
++                                       return;
++                                   id root = [NSJSONSerialization JSONObjectWithData:data
++                                                                             options:0
++                                                                               error:nil];
++                                   NSString *title = [root isKindOfClass:[NSDictionary class]]
++                                                         ? root[@"title"]
++                                                         : nil;
++                                   if (![title isKindOfClass:[NSString class]] || !title.length)
++                                       return;
++                                   VideoMetadataRecord *metadata =
++                                       [[VideoMetadataRecord alloc] initWithVideoID:videoID
++                                                                              title:title
++                                                                            channel:nil];
++                                   dispatch_async(dispatch_get_main_queue(), ^{
++                                       DeArrowDiagnosticsCount(@"title.indexed");
++                                       DeArrowAssociateMetadata([NSObject new], metadata);
++                                   });
++                               }];
++                           [task resume];
++                       }];
++}
++
 +static void HandleLoadedThumbnail(id object, UIImage *image)
 +{
 +    if (!object || !image)
@@ -322,6 +383,8 @@ index 0be9f8f..2c21c65 100644
 +        if (![DeArrowStoredMetadataForObject(object).videoID isEqualToString:URLVideoID])
 +            DeArrowDiagnosticsCount(@"loaded.boundByURL");
 +        DeArrowAssociateVideoID(object, URLVideoID);
++        if (!DeArrowStoredMetadataForObject(object).title.length)
++            ResolveOriginalTitle(URLVideoID);
 +    }
 +    BrandingBinding *binding = DeArrowBindingForObject(object, NO);
 +    if (!binding.metadata.videoID.length && !DeArrowStoredMetadataForObject(object).videoID.length)
@@ -401,7 +464,7 @@ index 0be9f8f..2c21c65 100644
  static BOOL InstallVisibleStateHook(Class targetClass)
  {
      SEL selector = NSSelectorFromString(@"didEnterVisibleState");
-@@ -240,7 +396,12 @@ void DeArrowInstallThumbnailIntegration(void)
+@@ -240,7 +459,12 @@ void DeArrowInstallThumbnailIntegration(void)
          Class imageNodeClass = NSClassFromString(className);
          if (!imageNodeClass)
              continue;
@@ -416,3 +479,16 @@ index 0be9f8f..2c21c65 100644
 +    if (InstallLockedImageSetter(NSClassFromString(@"ASImageNode")))
 +        DeArrowDiagnosticsNote(@"hooks", @"ASImageNode _locked_setImage:");
  }
+diff --git a/sources/TitleIntegration.m b/sources/TitleIntegration.m
+index b2d7d8a..714231e 100644
+--- a/sources/TitleIntegration.m
++++ b/sources/TitleIntegration.m
+@@ -496,6 +496,8 @@ static void HandleAttributedTitle(id object, SEL selector, NSAttributedString *v
+     if (!metadata.videoID.length || TextContainsURL(value))
+     {
+         ((void (*)(id, SEL, NSAttributedString *)) original)(object, selector, value);
++        if (!metadata.videoID.length && value.length && !TextContainsURL(value))
++            DeArrowRememberUnresolvedTitleObject(object, value.string);
+         return;
+     }
+     DeArrowAssociateMetadata(object, metadata);

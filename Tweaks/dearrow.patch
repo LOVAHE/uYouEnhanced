@@ -181,7 +181,7 @@ index f472885..92f6aad 100644
      {
          [[DeArrowPreferences sharedPreferences] clearCache];
 diff --git a/sources/ThumbnailIntegration.m b/sources/ThumbnailIntegration.m
-index 0be9f8f..d221e9f 100644
+index 0be9f8f..2c21c65 100644
 --- a/sources/ThumbnailIntegration.m
 +++ b/sources/ThumbnailIntegration.m
 @@ -1,8 +1,10 @@
@@ -252,7 +252,7 @@ index 0be9f8f..d221e9f 100644
                                                 }];
                         }];
      if (animated)
-@@ -205,6 +219,97 @@ static BOOL InstallImageSetter(Class targetClass)
+@@ -205,6 +219,148 @@ static BOOL InstallImageSetter(Class targetClass)
      });
  }
  
@@ -274,6 +274,41 @@ index 0be9f8f..d221e9f 100644
 +    return [names componentsJoinedByString:@" < "];
 +}
 +
++static id ThumbnailURLObject(id object)
++{
++    SEL single = NSSelectorFromString(@"URL");
++    if ([object respondsToSelector:single])
++    {
++        id URL = ((id (*)(id, SEL)) objc_msgSend)(object, single);
++        if (URL)
++            return URL;
++    }
++    SEL multiple = NSSelectorFromString(@"URLs");
++    if ([object respondsToSelector:multiple])
++    {
++        id URLs = ((id (*)(id, SEL)) objc_msgSend)(object, multiple);
++        if ([URLs isKindOfClass:[NSArray class]])
++            return [URLs firstObject];
++    }
++    return nil;
++}
++
++static NSString *ThumbnailVideoID(id object)
++{
++    id URL = ThumbnailURLObject(object);
++    return URL ? [VideoMetadataAdapters videoIDFromURL:URL] : nil;
++}
++
++static NSString *ThumbnailURLSummary(id object)
++{
++    id URL = ThumbnailURLObject(object);
++    if (![URL isKindOfClass:[NSURL class]])
++        return URL ? NSStringFromClass([URL class]) : @"no URL";
++    NSArray<NSString *> *parts = [URL pathComponents];
++    return [NSString stringWithFormat:@"%@ /%@", [URL host] ?: @"?",
++                                      parts.count > 1 ? parts[1] : @""];
++}
++
 +static void HandleLoadedThumbnail(id object, UIImage *image)
 +{
 +    if (!object || !image)
@@ -281,11 +316,19 @@ index 0be9f8f..d221e9f 100644
 +    DeArrowPreferences *preferences = [DeArrowPreferences sharedPreferences];
 +    if (!preferences.isEnabled || !preferences.replaceThumbnails)
 +        return;
++    NSString *URLVideoID = ThumbnailVideoID(object);
++    if (URLVideoID.length)
++    {
++        if (![DeArrowStoredMetadataForObject(object).videoID isEqualToString:URLVideoID])
++            DeArrowDiagnosticsCount(@"loaded.boundByURL");
++        DeArrowAssociateVideoID(object, URLVideoID);
++    }
 +    BrandingBinding *binding = DeArrowBindingForObject(object, NO);
 +    if (!binding.metadata.videoID.length && !DeArrowStoredMetadataForObject(object).videoID.length)
 +    {
 +        DeArrowDiagnosticsCount(@"loaded.unbound");
 +        DeArrowDiagnosticsNote(@"unbound thumbnail nodes", NodeChain(object));
++        DeArrowDiagnosticsNote(@"unbound thumbnail URLs", ThumbnailURLSummary(object));
 +        return;
 +    }
 +    DeArrowDiagnosticsCount(@"loaded.bound");
@@ -334,6 +377,14 @@ index 0be9f8f..d221e9f 100644
 +                                                  : nil;
 +            if (replacement && replacement != image)
 +            {
++                NSString *URLVideoID = ThumbnailVideoID(object);
++                if (URLVideoID.length && ![URLVideoID isEqualToString:binding.metadata.videoID])
++                {
++                    invoke(object, command, image);
++                    dispatch_async(dispatch_get_main_queue(),
++                                   ^{ HandleLoadedThumbnail(weakObject, image); });
++                    return;
++                }
 +                binding.originalImage = image;
 +                DeArrowDiagnosticsCount(@"loaded.substituted");
 +                invoke(object, command, replacement);
@@ -350,7 +401,7 @@ index 0be9f8f..d221e9f 100644
  static BOOL InstallVisibleStateHook(Class targetClass)
  {
      SEL selector = NSSelectorFromString(@"didEnterVisibleState");
-@@ -240,7 +345,12 @@ void DeArrowInstallThumbnailIntegration(void)
+@@ -240,7 +396,12 @@ void DeArrowInstallThumbnailIntegration(void)
          Class imageNodeClass = NSClassFromString(className);
          if (!imageNodeClass)
              continue;

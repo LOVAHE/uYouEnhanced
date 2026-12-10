@@ -1,0 +1,367 @@
+diff --git a/headers/Diagnostics.h b/headers/Diagnostics.h
+new file mode 100644
+index 0000000..288e1bc
+--- /dev/null
++++ b/headers/Diagnostics.h
+@@ -0,0 +1,5 @@
++#import <Foundation/Foundation.h>
++
++void      DeArrowDiagnosticsCount(NSString *key);
++void      DeArrowDiagnosticsNote(NSString *bucket, NSString *value);
++NSString *DeArrowDiagnosticsReport(void);
+diff --git a/sources/BrandingClient.m b/sources/BrandingClient.m
+index de4e321..ea443dc 100644
+--- a/sources/BrandingClient.m
++++ b/sources/BrandingClient.m
+@@ -1,5 +1,7 @@
+ #import "BrandingClient.h"
+ 
++#import "Diagnostics.h"
++
+ #import <ImageIO/ImageIO.h>
+ #import <UIKit/UIKit.h>
+ 
+@@ -335,8 +337,13 @@ static NSURLRequest *BrandingRequest(NSURL *URL, NSString *accept, NSTimeInterva
+                 cacheResult              = YES;
+                 NSDictionary *titleEntry = FirstValidTitle(root[@"titles"]);
+                 NSArray      *thumbnails = root[@"thumbnails"];
+-                BOOL          hasThumbnail =
+-                    [thumbnails isKindOfClass:[NSArray class]] && thumbnails.count > 0;
++                NSDictionary *topThumbnail =
++                    [thumbnails isKindOfClass:[NSArray class]] ? thumbnails.firstObject : nil;
++                BOOL keepsOriginal = [topThumbnail isKindOfClass:[NSDictionary class]] &&
++                                     [topThumbnail[@"original"] boolValue] &&
++                                     ([topThumbnail[@"locked"] boolValue] ||
++                                      [topThumbnail[@"votes"] integerValue] >= 0);
++                BOOL hasThumbnail = !keepsOriginal;
+                 NSString *title =
+                     [titleEntry[@"title"] isKindOfClass:[NSString class]]
+                         ? [titleEntry[@"title"]
+@@ -461,7 +468,10 @@ static NSURLRequest *BrandingRequest(NSURL *URL, NSString *accept, NSTimeInterva
+         NSError  *resultError    = error;
+         NSInteger statusCode     = [(NSHTTPURLResponse *) response statusCode];
+         BOOL      negativeResult = NO;
+-        if (!resultError && statusCode == 404)
++        DeArrowDiagnosticsNote(@"thumbnail responses",
++                               resultError ? @"network error"
++                                           : [NSString stringWithFormat:@"HTTP %ld", (long) statusCode]);
++        if (!resultError && (statusCode == 404 || statusCode == 204))
+             negativeResult = YES;
+         else if (!resultError && statusCode != 200)
+             resultError = BrandingError(statusCode, @"Thumbnail request failed");
+diff --git a/sources/Diagnostics.m b/sources/Diagnostics.m
+new file mode 100644
+index 0000000..ff44f3a
+--- /dev/null
++++ b/sources/Diagnostics.m
+@@ -0,0 +1,73 @@
++#import "Diagnostics.h"
++
++#import <UIKit/UIKit.h>
++
++static NSMutableDictionary<NSString *, NSNumber *> *DiagnosticsCounters(void)
++{
++    static NSMutableDictionary *counters;
++    static dispatch_once_t      onceToken;
++    dispatch_once(&onceToken, ^{ counters = [NSMutableDictionary dictionary]; });
++    return counters;
++}
++
++static NSMutableDictionary<NSString *, NSMutableDictionary<NSString *, NSNumber *> *> *
++DiagnosticsNotes(void)
++{
++    static NSMutableDictionary *notes;
++    static dispatch_once_t      onceToken;
++    dispatch_once(&onceToken, ^{ notes = [NSMutableDictionary dictionary]; });
++    return notes;
++}
++
++void DeArrowDiagnosticsCount(NSString *key)
++{
++    if (!key.length)
++        return;
++    @synchronized(DiagnosticsCounters())
++    {
++        DiagnosticsCounters()[key] = @(DiagnosticsCounters()[key].unsignedIntegerValue + 1);
++    }
++}
++
++void DeArrowDiagnosticsNote(NSString *bucket, NSString *value)
++{
++    if (!bucket.length || !value.length)
++        return;
++    @synchronized(DiagnosticsCounters())
++    {
++        NSMutableDictionary *values = DiagnosticsNotes()[bucket];
++        if (!values)
++        {
++            values                     = [NSMutableDictionary dictionary];
++            DiagnosticsNotes()[bucket] = values;
++        }
++        if (values[value] || values.count < 24)
++            values[value] = @(values[value].unsignedIntegerValue + 1);
++    }
++}
++
++NSString *DeArrowDiagnosticsReport(void)
++{
++    NSMutableString *report = [NSMutableString string];
++    NSString        *version =
++        [NSBundle mainBundle].infoDictionary[@"CFBundleShortVersionString"] ?: @"?";
++    [report appendFormat:@"YouTube %@, iOS %@\n", version, [UIDevice currentDevice].systemVersion];
++    @synchronized(DiagnosticsCounters())
++    {
++        for (NSString *key in [DiagnosticsCounters().allKeys
++                 sortedArrayUsingSelector:@selector(compare:)])
++            [report appendFormat:@"%@ = %@\n", key, DiagnosticsCounters()[key]];
++        for (NSString *bucket in [DiagnosticsNotes().allKeys
++                 sortedArrayUsingSelector:@selector(compare:)])
++        {
++            [report appendFormat:@"[%@]\n", bucket];
++            NSDictionary *values = DiagnosticsNotes()[bucket];
++            NSArray *sorted = [values keysSortedByValueUsingComparator:^NSComparisonResult(id a, id b) {
++                return [b compare:a];
++            }];
++            for (NSString *value in sorted)
++                [report appendFormat:@"  %@ x%@\n", value, values[value]];
++        }
++    }
++    return report;
++}
+diff --git a/sources/SettingsViewController.m b/sources/SettingsViewController.m
+index f472885..92f6aad 100644
+--- a/sources/SettingsViewController.m
++++ b/sources/SettingsViewController.m
+@@ -4,6 +4,7 @@
+ 
+ #import "BrandingClient.h"
+ #import "ChangelogData.h"
++#import "Diagnostics.h"
+ #import "Preferences.h"
+ 
+ static NSBundle *DeArrowSettingsBundle(void)
+@@ -307,7 +308,7 @@ typedef NS_ENUM(NSInteger, DeArrowFilteringRow) {
+     if (section == DeArrowSettingsSectionFiltering)
+         return 3;
+     if (section == DeArrowSettingsSectionCache)
+-        return 1;
++        return 2;
+     return 3;
+ }
+ 
+@@ -516,6 +517,10 @@ typedef NS_ENUM(NSInteger, DeArrowFilteringRow) {
+         cell.accessoryView        = self.thumbnailSwitch;
+         cell.selectionStyle       = UITableViewCellSelectionStyleDefault;
+     }
++    else if (indexPath.section == DeArrowSettingsSectionCache && indexPath.row == 1)
++    {
++        cell.textLabel.text = @"Copy Diagnostics";
++    }
+     else if (indexPath.section == DeArrowSettingsSectionCache)
+     {
+         cell.textLabel.text = DeArrowLocalized(@"CLEAR_CACHE", @"Clear branding cache");
+@@ -602,6 +607,19 @@ typedef NS_ENUM(NSInteger, DeArrowFilteringRow) {
+         [self.thumbnailSwitch setOn:!self.thumbnailSwitch.isOn animated:YES];
+         [self thumbnailsChanged:self.thumbnailSwitch];
+     }
++    else if (indexPath.section == DeArrowSettingsSectionCache && indexPath.row == 1)
++    {
++        NSString *report                     = DeArrowDiagnosticsReport();
++        [UIPasteboard generalPasteboard].string = report;
++        UIAlertController *alert             = [UIAlertController
++            alertControllerWithTitle:@"Copied"
++                             message:report
++                      preferredStyle:UIAlertControllerStyleAlert];
++        [alert addAction:[UIAlertAction actionWithTitle:DeArrowLocalized(@"OK", @"OK")
++                                                  style:UIAlertActionStyleDefault
++                                                handler:nil]];
++        [self presentViewController:alert animated:YES completion:nil];
++    }
+     else if (indexPath.section == DeArrowSettingsSectionCache)
+     {
+         [[DeArrowPreferences sharedPreferences] clearCache];
+diff --git a/sources/ThumbnailIntegration.m b/sources/ThumbnailIntegration.m
+index 0be9f8f..d221e9f 100644
+--- a/sources/ThumbnailIntegration.m
++++ b/sources/ThumbnailIntegration.m
+@@ -1,8 +1,10 @@
+ #import "ThumbnailIntegration.h"
+ 
++#import <objc/message.h>
+ #import <objc/runtime.h>
+ 
+ #import "BrandingClient.h"
++#import "Diagnostics.h"
+ #import "HookSupport.h"
+ #import "ImageSetterSupport.h"
+ #import "IntegrationSupport.h"
+@@ -45,6 +47,7 @@ static void ApplyReplacementImage(id object, BrandingBinding *binding)
+     {
+         binding.applyingThumbnail = NO;
+     }
++    DeArrowDiagnosticsCount(@"thumb.reapplied");
+ }
+ 
+ static void ApplyThumbnailToObject(id object, BOOL animated)
+@@ -68,6 +71,7 @@ static void ApplyThumbnailToObject(id object, BOOL animated)
+     if (binding.thumbnailBrandingToken || binding.thumbnailBrandingResolved ||
+         binding.thumbnailBrandingRetryTime > [NSDate date].timeIntervalSince1970)
+         return;
++    DeArrowDiagnosticsCount(@"branding.requested");
+     NSString               *videoID     = metadata.videoID;
+     NSUInteger              generation  = binding.generation;
+     __weak id               weakObject  = object;
+@@ -85,8 +89,13 @@ static void ApplyThumbnailToObject(id object, BOOL animated)
+                            strongBinding.thumbnailBrandingResolved = error == nil;
+                            strongBinding.thumbnailBrandingRetryTime =
+                                error ? [NSDate date].timeIntervalSince1970 + 10.0 : 0.0;
++                           if (error)
++                               DeArrowDiagnosticsCount(@"branding.error");
+                            if (!record.thumbnailURL)
++                           {
++                               DeArrowDiagnosticsCount(@"branding.noThumbnail");
+                                return;
++                           }
+                            if (![DeArrowPreferences sharedPreferences].isEnabled ||
+                                ![DeArrowPreferences sharedPreferences].replaceThumbnails)
+                                return;
+@@ -94,6 +103,7 @@ static void ApplyThumbnailToObject(id object, BOOL animated)
+                                strongBinding.thumbnailRetryTime >
+                                    [NSDate date].timeIntervalSince1970)
+                                return;
++                           DeArrowDiagnosticsCount(@"thumb.requested");
+                            strongBinding.thumbnailToken = [[BrandingClient sharedClient]
+                                requestThumbnailForVideoID:videoID
+                                                completion:^(UIImage *image,
+@@ -114,7 +124,10 @@ static void ApplyThumbnailToObject(id object, BOOL animated)
+                                                            : [NSDate date].timeIntervalSince1970 +
+                                                                  10.0;
+                                                    if (!image)
++                                                   {
++                                                       DeArrowDiagnosticsCount(@"thumb.missing");
+                                                        return;
++                                                   }
+                                                    if (currentBinding.applyingThumbnail)
+                                                        return;
+                                                    currentBinding.replacementImage  = image;
+@@ -127,6 +140,7 @@ static void ApplyThumbnailToObject(id object, BOOL animated)
+                                                    {
+                                                        currentBinding.applyingThumbnail = NO;
+                                                    }
++                                                   DeArrowDiagnosticsCount(@"thumb.applied");
+                                                }];
+                        }];
+     if (animated)
+@@ -205,6 +219,97 @@ static BOOL InstallImageSetter(Class targetClass)
+     });
+ }
+ 
++static NSString *NodeChain(id object)
++{
++    NSMutableArray<NSString *> *names   = [NSMutableArray array];
++    id                          current = object;
++    SEL                         parent  = NSSelectorFromString(@"supernode");
++    for (NSUInteger depth = 0; current && depth < 6; depth++)
++    {
++        [names addObject:NSStringFromClass(object_getClass(current))];
++        if (![current respondsToSelector:parent])
++            break;
++        id next = ((id (*)(id, SEL)) objc_msgSend)(current, parent);
++        if (!next || next == current)
++            break;
++        current = next;
++    }
++    return [names componentsJoinedByString:@" < "];
++}
++
++static void HandleLoadedThumbnail(id object, UIImage *image)
++{
++    if (!object || !image)
++        return;
++    DeArrowPreferences *preferences = [DeArrowPreferences sharedPreferences];
++    if (!preferences.isEnabled || !preferences.replaceThumbnails)
++        return;
++    BrandingBinding *binding = DeArrowBindingForObject(object, NO);
++    if (!binding.metadata.videoID.length && !DeArrowStoredMetadataForObject(object).videoID.length)
++    {
++        DeArrowDiagnosticsCount(@"loaded.unbound");
++        DeArrowDiagnosticsNote(@"unbound thumbnail nodes", NodeChain(object));
++        return;
++    }
++    DeArrowDiagnosticsCount(@"loaded.bound");
++    DeArrowDiagnosticsNote(@"bound thumbnail nodes", NSStringFromClass(object_getClass(object)));
++    binding = DeArrowBindingForObject(object, YES);
++    if (binding.applyingThumbnail || image == binding.replacementImage)
++        return;
++    id currentImage = [object respondsToSelector:@selector(image)] ? [object image] : nil;
++    if (currentImage != image)
++        return;
++    binding.originalImage = image;
++    if (binding.replacementImage)
++        ApplyReplacementImage(object, binding);
++    else
++        ApplyThumbnailToObject(object, NO);
++}
++
++static BOOL InstallLockedImageSetter(Class targetClass)
++{
++    SEL selector = NSSelectorFromString(@"_locked_setImage:");
++    if (!HasMethodArguments(targetClass, selector, 3))
++        return NO;
++    return DeArrowInstallInstanceHook(targetClass, selector, ^id(IMP original, SEL command) {
++        return ^(id object, UIImage *image) {
++            void (*invoke)(id, SEL, id) = (void (*)(id, SEL, id)) original;
++            if (!IsLikelyVideoThumbnail(image))
++            {
++                invoke(object, command, image);
++                return;
++            }
++            DeArrowDiagnosticsCount(@"loaded.thumbnailSized");
++            __weak id weakObject = object;
++            if (![NSThread isMainThread])
++            {
++                invoke(object, command, image);
++                dispatch_async(dispatch_get_main_queue(),
++                               ^{ HandleLoadedThumbnail(weakObject, image); });
++                return;
++            }
++            BrandingBinding    *binding     = DeArrowBindingForObject(object, NO);
++            DeArrowPreferences *preferences = [DeArrowPreferences sharedPreferences];
++            UIImage            *replacement = binding && !binding.applyingThumbnail &&
++                                           preferences.isEnabled && preferences.replaceThumbnails &&
++                                           binding.metadata.videoID.length
++                                                  ? binding.replacementImage
++                                                  : nil;
++            if (replacement && replacement != image)
++            {
++                binding.originalImage = image;
++                DeArrowDiagnosticsCount(@"loaded.substituted");
++                invoke(object, command, replacement);
++                return;
++            }
++            invoke(object, command, image);
++            if (!binding || image != binding.replacementImage)
++                dispatch_async(dispatch_get_main_queue(),
++                               ^{ HandleLoadedThumbnail(weakObject, image); });
++        };
++    });
++}
++
+ static BOOL InstallVisibleStateHook(Class targetClass)
+ {
+     SEL selector = NSSelectorFromString(@"didEnterVisibleState");
+@@ -240,7 +345,12 @@ void DeArrowInstallThumbnailIntegration(void)
+         Class imageNodeClass = NSClassFromString(className);
+         if (!imageNodeClass)
+             continue;
+-        InstallImageSetter(imageNodeClass);
+-        InstallVisibleStateHook(imageNodeClass);
++        if (InstallImageSetter(imageNodeClass))
++            DeArrowDiagnosticsNote(@"hooks", [className stringByAppendingString:@" setImage:"]);
++        if (InstallVisibleStateHook(imageNodeClass))
++            DeArrowDiagnosticsNote(@"hooks",
++                                   [className stringByAppendingString:@" didEnterVisibleState"]);
+     }
++    if (InstallLockedImageSetter(NSClassFromString(@"ASImageNode")))
++        DeArrowDiagnosticsNote(@"hooks", @"ASImageNode _locked_setImage:");
+ }

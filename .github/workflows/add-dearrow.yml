@@ -5,6 +5,7 @@ on:
     branches: [build/youtube-21.47.6]
     paths:
       - .github/workflows/add-dearrow.yml
+      - Tweaks/dearrow.patch
 
 permissions:
   contents: write
@@ -14,8 +15,64 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build:
+    name: DeArrow
+    if: github.actor == github.repository_owner
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      THEOS_COMMIT: 16362d3aa83a0acd56df4493d575d34306d42478
+      LOGOS_COMMIT: a62370066a97e36d59b200a9fa10c5091f5e8972
+      SDK_COMMIT: f573274868bf0f954ed01a1ab029756218a91119
+      YOUTUBE_HEADER_COMMIT: 7a87be7855e2ea8f820f634518388eec9b667ec4
+      PS_HEADER_COMMIT: 1bb7d9c7d1bc40a57f83e1e58aa53bcf4acdcbfa
+      DEARROW_COMMIT: 272987425e1df3462b8ddac91502523a940538fd
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build dependencies
+        run: |
+          brew install ldid dpkg make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Pinned toolchain and sources
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none https://github.com/theos/theos.git "$THEOS"
+          git -C "$THEOS" checkout -q --detach "$THEOS_COMMIT"
+          git -C "$THEOS" submodule update --init --recursive
+          git -C "$THEOS/vendor/logos" fetch -q --depth=1 origin "$LOGOS_COMMIT"
+          git -C "$THEOS/vendor/logos" checkout -q --detach "$LOGOS_COMMIT"
+          git clone -q --no-checkout --filter=tree:0 https://github.com/Tonwalter888/iOS-SDKs.git "$RUNNER_TEMP/sdks"
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout init --no-cone
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout set iPhoneOS18.6.sdk
+          git -C "$RUNNER_TEMP/sdks" checkout -q "$SDK_COMMIT"
+          mv "$RUNNER_TEMP/sdks/iPhoneOS18.6.sdk" "$THEOS/sdks/"
+          git clone -q --filter=blob:none https://github.com/PoomSmart/YouTubeHeader.git "$THEOS/include/YouTubeHeader"
+          git -C "$THEOS/include/YouTubeHeader" checkout -q --detach "$YOUTUBE_HEADER_COMMIT"
+          git clone -q --filter=blob:none https://github.com/PoomSmart/PSHeader.git "$THEOS/include/PSHeader"
+          git -C "$THEOS/include/PSHeader" checkout -q --detach "$PS_HEADER_COMMIT"
+          git clone -q --filter=blob:none https://github.com/castdrian/DeArrow.git DeArrow
+          git -C DeArrow checkout -q --detach "$DEARROW_COMMIT"
+          git -C DeArrow apply "$GITHUB_WORKSPACE/Tweaks/dearrow.patch"
+      - name: Compile DeArrow
+        run: |
+          set -euo pipefail
+          make -C DeArrow clean package FINALPACKAGE=1
+          mkdir -p out
+          cp DeArrow/packages/*.deb out/dearrow.deb
+          dpkg-deb -c out/dearrow.deb
+          shasum -a 256 out/dearrow.deb
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: dearrow
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
+
   package:
     name: YouTube ${{ matrix.version }}
+    needs: [build]
     if: github.actor == github.repository_owner
     runs-on: macos-15
     timeout-minutes: 30
@@ -27,15 +84,10 @@ jobs:
             tag: youtube-21.41.5-youmod-2.0.0-1
             asset: YouTube_21.41.5_YouMod-2.0.0_Full-NativeSABR.ipa
             sha256: 3b70756df2ec32ca052215e3c53893f9e2fd629c2122b59bec34c08ccdbf6f22
-          - version: 21.29.3
-            tag: youtube-21.29.3-youmod-2.0.0-1
-            asset: YouTube_21.29.3_YouMod-2.0.0_Full-NativeSABR.ipa
-            sha256: 86208468b1e1350d0aeb3bf2682862067b97fb3f6f9e2614c804e0a86fb2278b
     env:
       GH_TOKEN: ${{ github.token }}
       PYZULE_COMMIT: 740d3716dcd98c20c000f12cdb88f1f0b2a533a4
-      DEARROW_VERSION: 1.0.0
-      DEARROW_SHA256: d6ef2f1b587eef000404c5e0b7268f6e3ec652db0c823373d1a2909801aa3911
+      DEARROW_VERSION: 1.0.0-thumbfix
       APP_NAME: YouTube
       BUNDLE_ID: com.google.ios.youtube
     steps:
@@ -51,13 +103,10 @@ jobs:
           pipx install \
             "https://github.com/asdfzxcvbn/pyzule-rw/archive/${PYZULE_COMMIT}.zip"
 
-      - name: Download DeArrow
-        run: |
-          set -euo pipefail
-          curl --fail --location --silent --show-error --retry 5 \
-            "https://github.com/castdrian/DeArrow/releases/download/v${DEARROW_VERSION}/dev.adrian.dearrow_${DEARROW_VERSION}_iphoneos-arm64.deb" \
-            --output "$RUNNER_TEMP/dearrow.deb"
-          echo "$DEARROW_SHA256  $RUNNER_TEMP/dearrow.deb" | shasum -a 256 -c -
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: dearrow
+          path: dearrow
 
       - name: Download packaged YouTube
         env:
@@ -82,9 +131,9 @@ jobs:
           ASSET: ${{ matrix.asset }}
         run: |
           set -euo pipefail
-          package="${ASSET%.ipa}-DeArrow.ipa"
+          package="${ASSET%.ipa}-DeArrow-thumbfix.ipa"
           cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$package" -uwef \
-            "$RUNNER_TEMP/dearrow.deb" \
+            dearrow/dearrow.deb \
             -n "$APP_NAME" -b "$BUNDLE_ID"
           echo "package=$package" >> "$GITHUB_OUTPUT"
 
@@ -123,7 +172,7 @@ jobs:
           TAG: ${{ matrix.tag }}
         run: |
           set -euo pipefail
-          echo "Based on ${TAG}; DeArrow ${DEARROW_VERSION} ${DEARROW_SHA256}" > notes.md
+          echo "Based on ${TAG}; DeArrow ${DEARROW_VERSION} $(cut -d' ' -f1 < "$PACKAGE.sha256")" > notes.md
           gh release create "youtube-${VERSION}-youmod-2.0.0-dearrow-${GITHUB_RUN_NUMBER}" \
             --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "YouTube ${VERSION} + YouMod 2.0.0 + DeArrow ${DEARROW_VERSION}" \

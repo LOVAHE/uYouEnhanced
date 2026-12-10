@@ -36,8 +36,6 @@ jobs:
       PYZULE_COMMIT: 740d3716dcd98c20c000f12cdb88f1f0b2a533a4
       APP_NAME: YouTube
       BUNDLE_ID: com.google.ios.youtube
-      DEARROW_VERSION: 1.0.0
-      DEARROW_SHA256: d6ef2f1b587eef000404c5e0b7268f6e3ec652db0c823373d1a2909801aa3911
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
@@ -56,14 +54,6 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           pipx install \
             "https://github.com/asdfzxcvbn/pyzule-rw/archive/${PYZULE_COMMIT}.zip"
-
-      - name: Download DeArrow
-        run: |
-          set -euo pipefail
-          curl --fail --location --silent --show-error --retry 5 \
-            "https://github.com/castdrian/DeArrow/releases/download/v${DEARROW_VERSION}/dev.adrian.dearrow_${DEARROW_VERSION}_iphoneos-arm64.deb" \
-            --output "$RUNNER_TEMP/dearrow.deb"
-          echo "$DEARROW_SHA256  $RUNNER_TEMP/dearrow.deb" | shasum -a 256 -c -
 
       - name: Download YouTube
         id: youtube
@@ -97,11 +87,10 @@ jobs:
         run: |
           set -euo pipefail
           youmod_version=$(dpkg-deb -f components/youmod-components/youmod.deb Version)
-          package="YouTube_${YOUTUBE_VERSION}_YouMod-${youmod_version}_Full-NativeSABR-DeArrow.ipa"
+          package="YouTube_${YOUTUBE_VERSION}_YouMod-${youmod_version}_Full-NativeSABR.ipa"
           cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$package" -uwef \
             components/youmod-components/*.deb \
             components/ytuhd-native-sabr/ytuhd-native-sabr.deb \
-            "$RUNNER_TEMP/dearrow.deb" \
             -n "$APP_NAME" -b "$BUNDLE_ID"
           echo "package=$package" >> "$GITHUB_OUTPUT"
           echo "youmod_version=$youmod_version" >> "$GITHUB_OUTPUT"
@@ -118,8 +107,6 @@ jobs:
             "Payload/YouTube.app/Frameworks/YouMod.dylib" \
             "Payload/YouTube.app/Frameworks/YTUHD.dylib" \
             "Payload/YouTube.app/Frameworks/YTVideoOverlay.dylib" \
-            "Payload/YouTube.app/Frameworks/DeArrow.dylib" \
-            "Payload/YouTube.app/DeArrow.bundle/en.lproj/Localizable.strings" \
             "Payload/YouTube.app/YouMod.bundle/Info.plist"; do
             if ! grep -Fxq "$required" <<< "$entries"; then
               echo "Missing required package entry: $required" >&2
@@ -133,7 +120,6 @@ jobs:
           unzip -p "$PACKAGE" "Payload/YouTube.app/YouTube" > "$RUNNER_TEMP/final-YouTube"
           otool -L "$RUNNER_TEMP/final-YouTube" > "$RUNNER_TEMP/final-load.txt"
           grep -F "YouMod.dylib" "$RUNNER_TEMP/final-load.txt"
-          grep -F "DeArrow.dylib" "$RUNNER_TEMP/final-load.txt"
           unzip -p "$PACKAGE" "Payload/YouTube.app/Info.plist" > "$RUNNER_TEMP/final-Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/final-Info.plist")" = "$BUNDLE_ID"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$RUNNER_TEMP/final-Info.plist")" = "$APP_NAME"
@@ -149,11 +135,10 @@ jobs:
           {
             echo '```'
             cat components/youmod-components/source-revisions.txt
-            echo "DeArrow ${DEARROW_VERSION} ${DEARROW_SHA256}"
             echo '```'
           } > notes.md
-          gh release create "youtube-${YOUTUBE_VERSION}-youmod-${YOUMOD_VERSION}-dearrow-${GITHUB_RUN_NUMBER}" \
+          gh release create "youtube-${YOUTUBE_VERSION}-youmod-${YOUMOD_VERSION}-${GITHUB_RUN_NUMBER}" \
             --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-            --title "YouTube ${YOUTUBE_VERSION} + YouMod ${YOUMOD_VERSION} + DeArrow ${DEARROW_VERSION}" \
+            --title "YouTube ${YOUTUBE_VERSION} + YouMod ${YOUMOD_VERSION}" \
             --notes-file notes.md \
             "$PACKAGE" "$PACKAGE.sha256"

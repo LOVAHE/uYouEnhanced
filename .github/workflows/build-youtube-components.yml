@@ -409,6 +409,12 @@ jobs:
           for package in "$full" "$base" "$youmod_only"; do
             (cd "$bundled" && zip -qry "$GITHUB_WORKSPACE/$package" Payload)
           done
+          plain="YouTube-${YOUTUBE_VERSION}-${GITHUB_RUN_NUMBER}-Plain.ipa"
+          untouched="YouTube-${YOUTUBE_VERSION}-${GITHUB_RUN_NUMBER}-Untouched.ipa"
+          cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$plain" -uwef -n "$APP_NAME" -b "$BUNDLE_ID"
+          cp "$RUNNER_TEMP/youtube.ipa" "$untouched"
+          echo "plain=$plain" >> "$GITHUB_OUTPUT"
+          echo "untouched=$untouched" >> "$GITHUB_OUTPUT"
           echo "youmod_only=$youmod_only" >> "$GITHUB_OUTPUT"
           echo "no_youmod=$no_youmod" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
@@ -487,6 +493,8 @@ jobs:
           YOUMOD_VERSION: ${{ steps.inject.outputs.youmod_version }}
           YOUMOD_ONLY: ${{ steps.inject.outputs.youmod_only }}
           NO_YOUMOD: ${{ steps.inject.outputs.no_youmod }}
+          PLAIN: ${{ steps.inject.outputs.plain }}
+          UNTOUCHED: ${{ steps.inject.outputs.untouched }}
         run: |
           set -euo pipefail
           {
@@ -498,4 +506,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "YouTube ${YOUTUBE_VERSION} + YouMod ${YOUMOD_VERSION} (${GITHUB_RUN_NUMBER})" \
             --notes-file notes.md \
-            "$FULL" "$BASE" "$YOUMOD_ONLY" "$NO_YOUMOD" SHA256SUMS.txt
+            "$FULL" "$BASE" "$YOUMOD_ONLY" "$NO_YOUMOD" "$PLAIN" "$UNTOUCHED" SHA256SUMS.txt

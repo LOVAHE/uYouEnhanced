@@ -396,9 +396,21 @@ jobs:
             "$RUNNER_TEMP/youmod.deb" "${companions[@]}" \
             components/dearrow/dearrow.deb \
             -n "$APP_NAME" -b "$BUNDLE_ID"
-          for package in "$full" "$base"; do
+          youmod_only="YouTube-${YOUTUBE_VERSION}-${GITHUB_RUN_NUMBER}-YouModOnly.ipa"
+          no_youmod="YouTube-${YOUTUBE_VERSION}-${GITHUB_RUN_NUMBER}-NoYouMod.ipa"
+          cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$youmod_only" -uwef \
+            "$RUNNER_TEMP/youmod.deb" \
+            -n "$APP_NAME" -b "$BUNDLE_ID"
+          cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$no_youmod" -uwef \
+            "${companions[@]}" \
+            components/ytuhd-native-sabr/ytuhd-native-sabr.deb \
+            components/dearrow/dearrow.deb \
+            -n "$APP_NAME" -b "$BUNDLE_ID"
+          for package in "$full" "$base" "$youmod_only"; do
             (cd "$bundled" && zip -qry "$GITHUB_WORKSPACE/$package" Payload)
           done
+          echo "youmod_only=$youmod_only" >> "$GITHUB_OUTPUT"
+          echo "no_youmod=$no_youmod" >> "$GITHUB_OUTPUT"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "youmod_version=$youmod_version" >> "$GITHUB_OUTPUT"
@@ -473,6 +485,8 @@ jobs:
           BASE: ${{ steps.inject.outputs.base }}
           YOUTUBE_VERSION: ${{ steps.youtube.outputs.version }}
           YOUMOD_VERSION: ${{ steps.inject.outputs.youmod_version }}
+          YOUMOD_ONLY: ${{ steps.inject.outputs.youmod_only }}
+          NO_YOUMOD: ${{ steps.inject.outputs.no_youmod }}
         run: |
           set -euo pipefail
           {
@@ -484,4 +498,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "YouTube ${YOUTUBE_VERSION} + YouMod ${YOUMOD_VERSION} (${GITHUB_RUN_NUMBER})" \
             --notes-file notes.md \
-            "$FULL" "$BASE" SHA256SUMS.txt
+            "$FULL" "$BASE" "$YOUMOD_ONLY" "$NO_YOUMOD" SHA256SUMS.txt

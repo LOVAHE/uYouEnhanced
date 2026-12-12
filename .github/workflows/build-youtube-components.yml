@@ -373,15 +373,32 @@ jobs:
           youmod_version=$(dpkg-deb -f components/youmod-components/youmod.deb Version)
           full="YouTube-${YOUTUBE_VERSION}-${GITHUB_RUN_NUMBER}.ipa"
           base="YouTube-${YOUTUBE_VERSION}-${GITHUB_RUN_NUMBER}-NoYTUHD.ipa"
+          youmod_root="$RUNNER_TEMP/youmod-deb"
+          bundled="$RUNNER_TEMP/youmod-bundled"
+          dpkg-deb -R components/youmod-components/youmod.deb "$youmod_root"
+          bundle_dir=$(find "$youmod_root" -type d -name YouMod.bundle -print -quit)
+          test -n "$bundle_dir"
+          mkdir -p "$bundled/Payload/YouTube.app/YouMod.bundle"
+          find "$bundle_dir" -maxdepth 1 -type d -name '*.framework' \
+            -exec mv {} "$bundled/Payload/YouTube.app/YouMod.bundle/" \;
+          ls "$bundled/Payload/YouTube.app/YouMod.bundle"
+          dpkg-deb -b "$youmod_root" "$RUNNER_TEMP/youmod.deb"
+          companions=()
+          for deb in components/youmod-components/*.deb; do
+            [ "$(basename "$deb")" = youmod.deb ] || companions+=("$deb")
+          done
           cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$full" -uwef \
-            components/youmod-components/*.deb \
+            "$RUNNER_TEMP/youmod.deb" "${companions[@]}" \
             components/ytuhd-native-sabr/ytuhd-native-sabr.deb \
             components/dearrow/dearrow.deb \
             -n "$APP_NAME" -b "$BUNDLE_ID"
           cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$base" -uwef \
-            components/youmod-components/*.deb \
+            "$RUNNER_TEMP/youmod.deb" "${companions[@]}" \
             components/dearrow/dearrow.deb \
             -n "$APP_NAME" -b "$BUNDLE_ID"
+          for package in "$full" "$base"; do
+            (cd "$bundled" && zip -qry "$GITHUB_WORKSPACE/$package" Payload)
+          done
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "youmod_version=$youmod_version" >> "$GITHUB_OUTPUT"
@@ -401,17 +418,41 @@ jobs:
               "Payload/YouTube.app/Frameworks/YouMod.dylib" \
               "Payload/YouTube.app/Frameworks/YTVideoOverlay.dylib" \
               "Payload/YouTube.app/Frameworks/DeArrow.dylib" \
+              "Payload/YouTube.app/YouMod.bundle/ffmpegkit.framework/ffmpegkit" \
               "Payload/YouTube.app/YouMod.bundle/Info.plist"; do
               if ! grep -Fxq "$required" <<< "$entries"; then
                 echo "Missing required package entry: $required" >&2
                 exit 1
               fi
             done
+            if grep -Eq '^Payload/YouTube\.app/Frameworks/(ffmpegkit|libav[a-z]+|libsw[a-z]+)\.framework/' <<< "$entries"; then
+              echo "FFmpeg frameworks were injected into the app" >&2
+              exit 1
+            fi
             if grep -Eq '\.appex/|^Payload/YouTube\.app/(PlugIns|Extensions|Watch)/' <<< "$entries"; then
               echo "App extensions remained in $package" >&2
               exit 1
             fi
             unzip -p "$package" "Payload/YouTube.app/YouTube" > "$RUNNER_TEMP/final-YouTube"
+            python3 - "$RUNNER_TEMP/final-YouTube" <<'PY'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          ncmds, size = struct.unpack_from("<II", data, 16)
+          offset, first = 32, None
+          for _ in range(ncmds):
+              cmd, length = struct.unpack_from("<II", data, offset)
+              if cmd == 0x19 and data[offset + 8:offset + 24].rstrip(b"\0") == b"__TEXT":
+                  sections = struct.unpack_from("<I", data, offset + 64)[0]
+                  for index in range(sections):
+                      section_offset = struct.unpack_from("<I", data, offset + 72 + index * 80 + 48)[0]
+                      if section_offset and (first is None or section_offset < first):
+                          first = section_offset
+              offset += length
+          room = first - (32 + size)
+          print(f"load command room: {room} bytes")
+          if room < 0:
+              sys.exit("load commands overflow into __TEXT")
+          PY
             otool -L "$RUNNER_TEMP/final-YouTube" > "$RUNNER_TEMP/final-load.txt"
             grep -F "YouMod.dylib" "$RUNNER_TEMP/final-load.txt"
             grep -F "DeArrow.dylib" "$RUNNER_TEMP/final-load.txt"

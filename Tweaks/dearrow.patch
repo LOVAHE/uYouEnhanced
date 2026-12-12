@@ -858,7 +858,7 @@ index 0000000..53aef17
 +    [presenter presentViewController:navigation animated:YES completion:nil];
 +}
 diff --git a/sources/ThumbnailIntegration.m b/sources/ThumbnailIntegration.m
-index 0be9f8f..f816aba 100644
+index 0be9f8f..a72752d 100644
 --- a/sources/ThumbnailIntegration.m
 +++ b/sources/ThumbnailIntegration.m
 @@ -1,8 +1,10 @@
@@ -929,7 +929,7 @@ index 0be9f8f..f816aba 100644
                                                 }];
                         }];
      if (animated)
-@@ -205,6 +219,211 @@ static BOOL InstallImageSetter(Class targetClass)
+@@ -205,6 +219,204 @@ static BOOL InstallImageSetter(Class targetClass)
      });
  }
  
@@ -959,13 +959,6 @@ index 0be9f8f..f816aba 100644
 +        id URL = ((id (*)(id, SEL)) objc_msgSend)(object, single);
 +        if (URL)
 +            return URL;
-+    }
-+    SEL multiple = NSSelectorFromString(@"URLs");
-+    if ([object respondsToSelector:multiple])
-+    {
-+        id URLs = ((id (*)(id, SEL)) objc_msgSend)(object, multiple);
-+        if ([URLs isKindOfClass:[NSArray class]])
-+            return [URLs firstObject];
 +    }
 +    return nil;
 +}
@@ -1141,7 +1134,7 @@ index 0be9f8f..f816aba 100644
  static BOOL InstallVisibleStateHook(Class targetClass)
  {
      SEL selector = NSSelectorFromString(@"didEnterVisibleState");
-@@ -240,7 +459,12 @@ void DeArrowInstallThumbnailIntegration(void)
+@@ -240,7 +452,12 @@ void DeArrowInstallThumbnailIntegration(void)
          Class imageNodeClass = NSClassFromString(className);
          if (!imageNodeClass)
              continue;

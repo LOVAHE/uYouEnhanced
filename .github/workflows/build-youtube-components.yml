@@ -2,11 +2,12 @@ name: Build YouTube components
 
 on:
   push:
-    branches: [build/youtube-21.47.6]
+    branches: [build/youtube-21.49.5]
     paths:
       - .github/workflows/build-youtube-components.yml
-      - Tweaks/youmod_audiofix.py
+      - Tweaks/youmod_prerelease_audiofix.py
       - Tweaks/ytuhd_native_safe.py
+      - Tweaks/dearrow.patch
 
 permissions:
   contents: read
@@ -22,7 +23,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
-      YOUMOD_COMMIT: 8f9670966d62f20590b867db4377e0331b1e824b
+      YOUMOD_COMMIT: efa35bd253a08c6e1b45ea3ebfdd4e20d84ee51e
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
@@ -75,8 +76,8 @@ jobs:
 
       - name: Apply YouMod audio fix
         run: |
-          python3 Tweaks/youmod_audiofix.py
-          git -C YouMod diff --ignore-cr-at-eol -- Files/Player.x Files/Shorts.x Files/Settings.x > out/youmod-audiofix.patch
+          python3 Tweaks/youmod_prerelease_audiofix.py
+          git -C YouMod diff --ignore-cr-at-eol -- Files/Player.x Files/Settings.x > out/youmod-audiofix.patch
 
       - name: Build YouMod
         run: |
@@ -254,9 +255,64 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  dearrow:
+    name: DeArrow
+    if: github.actor == github.repository_owner
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      THEOS: ${{ github.workspace }}/theos
+      THEOS_COMMIT: 16362d3aa83a0acd56df4493d575d34306d42478
+      LOGOS_COMMIT: a62370066a97e36d59b200a9fa10c5091f5e8972
+      SDK_COMMIT: f573274868bf0f954ed01a1ab029756218a91119
+      YOUTUBE_HEADER_COMMIT: 7a87be7855e2ea8f820f634518388eec9b667ec4
+      PS_HEADER_COMMIT: 1bb7d9c7d1bc40a57f83e1e58aa53bcf4acdcbfa
+      DEARROW_COMMIT: 272987425e1df3462b8ddac91502523a940538fd
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build dependencies
+        run: |
+          brew install ldid dpkg make
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Pinned toolchain and sources
+        run: |
+          set -euo pipefail
+          git clone -q --filter=blob:none https://github.com/theos/theos.git "$THEOS"
+          git -C "$THEOS" checkout -q --detach "$THEOS_COMMIT"
+          git -C "$THEOS" submodule update --init --recursive
+          git -C "$THEOS/vendor/logos" fetch -q --depth=1 origin "$LOGOS_COMMIT"
+          git -C "$THEOS/vendor/logos" checkout -q --detach "$LOGOS_COMMIT"
+          git clone -q --no-checkout --filter=tree:0 https://github.com/Tonwalter888/iOS-SDKs.git "$RUNNER_TEMP/sdks"
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout init --no-cone
+          git -C "$RUNNER_TEMP/sdks" sparse-checkout set iPhoneOS18.6.sdk
+          git -C "$RUNNER_TEMP/sdks" checkout -q "$SDK_COMMIT"
+          mv "$RUNNER_TEMP/sdks/iPhoneOS18.6.sdk" "$THEOS/sdks/"
+          git clone -q --filter=blob:none https://github.com/PoomSmart/YouTubeHeader.git "$THEOS/include/YouTubeHeader"
+          git -C "$THEOS/include/YouTubeHeader" checkout -q --detach "$YOUTUBE_HEADER_COMMIT"
+          git clone -q --filter=blob:none https://github.com/PoomSmart/PSHeader.git "$THEOS/include/PSHeader"
+          git -C "$THEOS/include/PSHeader" checkout -q --detach "$PS_HEADER_COMMIT"
+          git clone -q --filter=blob:none https://github.com/castdrian/DeArrow.git DeArrow
+          git -C DeArrow checkout -q --detach "$DEARROW_COMMIT"
+          git -C DeArrow apply "$GITHUB_WORKSPACE/Tweaks/dearrow.patch"
+      - name: Compile DeArrow
+        run: |
+          set -euo pipefail
+          make -C DeArrow clean package FINALPACKAGE=1
+          mkdir -p out
+          cp DeArrow/packages/*.deb out/dearrow.deb
+          dpkg-deb -c out/dearrow.deb
+          shasum -a 256 out/dearrow.deb
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: dearrow
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
+
   package:
     name: Package YouTube
-    needs: [tweaks, ytuhd]
+    needs: [tweaks, ytuhd, dearrow]
     if: github.actor == github.repository_owner
     runs-on: macos-15
     timeout-minutes: 30
@@ -264,8 +320,8 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
-      INPUT_TAG: input-youtube-21.47.6
-      INPUT_SHA256: d14b0f744b85553be38f3549103f2cd51831417cc386a87fd203fefad7825605
+      INPUT_TAG: input-youtube-21.49.5
+      INPUT_SHA256: d24eadf548a4f38974482c68c1f0e032fed648408f57409044f336177ec013e4
       PYZULE_COMMIT: 740d3716dcd98c20c000f12cdb88f1f0b2a533a4
       APP_NAME: YouTube
       BUNDLE_ID: com.google.ios.youtube
@@ -315,14 +371,16 @@ jobs:
         run: |
           set -euo pipefail
           youmod_version=$(dpkg-deb -f components/youmod-components/youmod.deb Version)
-          full="YouTube_${YOUTUBE_VERSION}_YouMod-${youmod_version}_Full-NativeSABR.ipa"
-          base="YouTube_${YOUTUBE_VERSION}_YouMod-${youmod_version}_Full-NoYTUHD.ipa"
+          full="YouTube-${YOUTUBE_VERSION}-${GITHUB_RUN_NUMBER}.ipa"
+          base="YouTube-${YOUTUBE_VERSION}-${GITHUB_RUN_NUMBER}-NoYTUHD.ipa"
           cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$full" -uwef \
             components/youmod-components/*.deb \
             components/ytuhd-native-sabr/ytuhd-native-sabr.deb \
+            components/dearrow/dearrow.deb \
             -n "$APP_NAME" -b "$BUNDLE_ID"
           cyan -i "$RUNNER_TEMP/youtube.ipa" -o "$base" -uwef \
             components/youmod-components/*.deb \
+            components/dearrow/dearrow.deb \
             -n "$APP_NAME" -b "$BUNDLE_ID"
           echo "full=$full" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
@@ -342,6 +400,7 @@ jobs:
             for required in \
               "Payload/YouTube.app/Frameworks/YouMod.dylib" \
               "Payload/YouTube.app/Frameworks/YTVideoOverlay.dylib" \
+              "Payload/YouTube.app/Frameworks/DeArrow.dylib" \
               "Payload/YouTube.app/YouMod.bundle/Info.plist"; do
               if ! grep -Fxq "$required" <<< "$entries"; then
                 echo "Missing required package entry: $required" >&2
@@ -355,6 +414,7 @@ jobs:
             unzip -p "$package" "Payload/YouTube.app/YouTube" > "$RUNNER_TEMP/final-YouTube"
             otool -L "$RUNNER_TEMP/final-YouTube" > "$RUNNER_TEMP/final-load.txt"
             grep -F "YouMod.dylib" "$RUNNER_TEMP/final-load.txt"
+            grep -F "DeArrow.dylib" "$RUNNER_TEMP/final-load.txt"
             unzip -p "$package" "Payload/YouTube.app/Info.plist" > "$RUNNER_TEMP/final-Info.plist"
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/final-Info.plist")" = "$BUNDLE_ID"
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$RUNNER_TEMP/final-Info.plist")" = "$APP_NAME"
